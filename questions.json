@@ -1,53 +1,133 @@
 [
   {
     "type": "estimate",
-    "question": "Wie groß war die erste Werkstatt / Halle von MABRI?",
-    "unit": "m²",
-    "correct": 14
+    "question": "Wie viele Stühle haben wir?",
+    "unit": "",
+    "correct": 91
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Fenster haben wir?",
+    "unit": "",
+    "correct": 35
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Lichtschalter haben wir?",
+    "unit": "",
+    "correct": 35
   },
   {
     "type": "choice",
-    "question": "Aus welchem Jahr stammt dieses Weihnachtsfeier-Video?",
-    "answers": ["2021", "2022", "2023", "2024"],
-    "correct": 3
-  },
-  {
-    "type": "choice",
-    "question": "Für welche Messe waren wir offiziell da?",
+    "question": "Wer ist eigentlich außer Nico und Uli am längsten bei Mabri?",
     "answers": [
-      "LASER World of Photonics",
-      "Optics + Photonics",
-      "Photonics West",
-      "Optatec"
+      "Vitus",
+      "Florian",
+      "Marcel",
+      "Kris"
     ],
     "correct": 2
   },
   {
     "type": "estimate",
-    "question": "Wie viele Kilometer entfernt steht unsere am weitesten entfernte Anlage? (Luftlinie ab Aachen)",
-    "unit": "km",
-    "correct": 8043
+    "question": "Wie viele Pakete haben wir dieses Jahr bekommen?",
+    "unit": "",
+    "correct": 1800
   },
   {
-    "type": "choice",
-    "question": "Wo wurden teilweise Meetings zu Corona-Zeiten abgehalten?",
-    "answers": [
-      "Escape-Room-Videocall",
-      "Minecraft Server",
-      "virtuelle Trauerfeier",
-      "Online Poker"
-    ],
-    "correct": 3
+    "type": "estimate",
+    "question": "Wie viele Commits haben wir dieses Jahr in die Mabri Plattform eingecheckt?",
+    "unit": "",
+    "correct": 803
   },
   {
-    "type": "choice",
-    "question": "Wie heißt diese Tradition bei MABRI.VISION eigentlich?",
-    "answers": [
-      "Operation Sättigungsbeilage",
-      "Fusilli-Freitag",
-      "Nudeljoker",
-      "Nudeln as a Service"
-    ],
-    "correct": 2
+    "type": "estimate",
+    "question": "Wie viele Cornys haben wir im letzten Jahr gefuttert?",
+    "unit": "",
+    "correct": 1530
+  },
+  {
+    "type": "estimate",
+    "question": "Wie lange haben wir maximal darauf gewartet, dass ein Kunde nach dem Angebot tatsächlich eine Anlage bestellt hat?",
+    "unit": "Tage",
+    "correct": 903
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Kameras hat Mabri im Technikum?",
+    "unit": "",
+    "correct": 33
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Megapixel bringen alle diese Kameras zusammen auf den Sensor?",
+    "unit": "MP",
+    "correct": 150
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Tassen hat die Kaffeemaschine seit Inbetriebnahme gezogen?",
+    "unit": "",
+    "correct": 35742
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Reifen haben unsere EOL Anlagen schon geprüft?",
+    "unit": "",
+    "correct": 5091000
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Meter Pneumatikschläuche wurden dieses Jahr bestellt?",
+    "unit": "m",
+    "correct": 600
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Kilogramm wog die schwerste Anlage (samt Verpackung), die wir verschickt haben?",
+    "unit": "kg",
+    "correct": 7540
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Meter Filament haben wir dieses Jahr verdruckt?",
+    "unit": "m",
+    "correct": 6500
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Ordner haben wir eigentlich auf Y (unserem Datenordner) liegen?",
+    "unit": "",
+    "correct": 5200000
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Rollen Klopapier verbrauchen wir pro Jahr?",
+    "unit": "",
+    "correct": 800
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Lebensjahre hat die aktuelle Belegschaft zusammen?",
+    "unit": "Jahre",
+    "correct": 1267
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Tickets haben wir dieses Jahr beim Anbieter unseres ERP-Systems eingereicht?",
+    "unit": "",
+    "correct": 36
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Nerf-Gun-Projektile wurden beim Inventarisieren des Lagers entdeckt?",
+    "unit": "",
+    "correct": 8
+  },
+  {
+    "type": "estimate",
+    "question": "Wie oft mussten wir beim Lieferanten nachhaken, weil er uns die falschen Aderendhülsen geschickt hat?",
+    "unit": "Mal",
+    "correct": 5
   }
 ]
