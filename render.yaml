@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: beamer-quiz
+    name: beamer-quiz-mabrivision
     runtime: node
     plan: free
     buildCommand: npm install
