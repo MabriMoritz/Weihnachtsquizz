@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quiz – Beamer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js"></script>
+  <link rel="stylesheet" href="/shared.css">
+  <style>
+    html, body { height: 100%; margin: 0; overflow: hidden; background: #0f1117; }
+    /* Fester Hochkant-Canvas 1080x1920 (9:16), wird auf die Bildschirmgröße skaliert */
+    #viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+    #stage {
+      width: 1080px; height: 1920px;
+      flex-shrink: 0; /* nicht von Flexbox auf Viewport-Breite schrumpfen lassen */
+      position: relative; overflow: hidden;
+      background: #0f1117; color: #fff;
+      transform-origin: center center;
+    }
+    .bar-fill { transition: width 0.8s cubic-bezier(0.2, 0.8, 0.2, 1); }
+    .hist-fill { transition: height 0.8s cubic-bezier(0.2, 0.8, 0.2, 1); }
+    .lb-row { transition: top 0.8s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  </style>
+</head>
+<body>
+  <div id="viewport">
+    <div id="stage"></div>
+  </div>
+
+<script>
+(function () {
+  "use strict";
+
+  var COLORS = [
+    { bg: "#e21b3c", sym: "▲" },
+    { bg: "#1368ce", sym: "●" },
+    { bg: "#d89e00", sym: "■" },
+    { bg: "#26890c", sym: "◆" }
+  ];
+
+  var socket = io();
+  var stage = document.getElementById("stage");
+
+  // ---- Canvas an Bildschirm anpassen (skaliert 1080x1920 in den Viewport) ----
+  function fitStage() {
+    var s = Math.min(window.innerWidth / 1080, window.innerHeight / 1920);
+    stage.style.transform = "scale(" + s + ")";
+  }
+  window.addEventListener("resize", fitStage);
+  fitStage();
+
+  var state = null;
+  var currentView = "";
+  var cleanupFns = [];
+
+  var renderedJoinTotal = 0;
+  var prevLeaderboardOrder = null;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function fmt(n) { return Number(n).toLocaleString("de-DE"); }
+
+  function cleanup() {
+    cleanupFns.forEach(function (fn) { try { fn(); } catch (e) {} });
+    cleanupFns = [];
+  }
+
+  function countUp(el, from, to, ms) {
+    var start = performance.now();
+    function tick(now) {
+      var t = Math.min(1, (now - start) / ms);
+      var eased = 1 - Math.pow(1 - t, 3);
+      el.textContent = fmt(Math.round(from + (to - from) * eased));
+      if (t < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  socket.on("state-update", function (s) {
+    state = s;
+    var key = s.phase + ":" + s.questionIndex;
+    if (key !== currentView) {
+      currentView = key;
+      cleanup();
+      renderPhase();
+    }
+    updateDynamic();
+  });
+  socket.on("force-rejoin", function () {
+    renderedJoinTotal = 0;
+    prevLeaderboardOrder = null;
+    var chips = document.getElementById("joinChips");
+    if (chips) chips.innerHTML = "";
+    var counter = document.getElementById("playerCounter");
+    if (counter) counter.textContent = "0";
+  });
+
+  function renderPhase() {
+    if (!state) return;
+    switch (state.phase) {
+      case "lobby":       renderLobby(); break;
+      case "question":    renderQuestion(); break;
+      case "reveal":      state.reveal && state.reveal.type === "choice" ? renderRevealChoice() : renderRevealEstimate(); break;
+      case "leaderboard": renderLeaderboard("📊 Zwischenstand"); break;
+      case "podium":      renderPodium(); break;
+    }
+  }
+
+  // ================= LOBBY =================
+  function renderLobby() {
+    renderedJoinTotal = 0;
+    var url = location.origin.replace(/^https?:\/\//, "");
+    stage.innerHTML =
+      '<div class="phase-fade w-full h-full flex flex-col items-center px-[70px] py-[110px]">' +
+        '<div class="text-center">' +
+          '<h1 class="text-[104px] font-black leading-none">Gleich geht’s los! 🎉</h1>' +
+          '<p class="text-[44px] text-white/60 mt-[28px] pulse-soft">QR-Code scannen und mitspielen …</p>' +
+        '</div>' +
+        '<div class="flex-1 flex flex-col items-center justify-center gap-[54px]">' +
+          '<div class="bg-white rounded-[48px] p-[44px] shadow-2xl">' +
+            '<canvas id="qrCanvas"></canvas>' +
+          '</div>' +
+          '<div class="text-center">' +
+            '<div class="text-[38px] text-white/50 font-semibold uppercase tracking-[0.2em]">Mitspielen unter</div>' +
+            '<div class="text-[66px] font-black text-blue-400 mt-[8px]">' + esc(url) + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="flex flex-col items-center gap-[34px] w-full">' +
+          '<div class="flex items-baseline gap-[32px]">' +
+            '<span id="playerCounter" class="text-[180px] font-black text-amber-400 leading-none">0</span>' +
+            '<span class="text-[56px] font-bold text-white/70">Teilnehmer</span>' +
+          '</div>' +
+          '<div id="joinChips" class="flex flex-wrap gap-[22px] justify-center max-w-[940px]"></div>' +
+        '</div>' +
+      '</div>';
+
+    var canvas = document.getElementById("qrCanvas");
+    var size = 620;
+    if (window.qrcode) {
+      var qr = qrcode(0, "M");
+      qr.addData(location.origin);
+      qr.make();
+      var count = qr.getModuleCount();
+      var scale = Math.max(2, Math.floor(size / count));
+      canvas.width = canvas.height = count * scale;
+      var ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#000000";
+      for (var row = 0; row < count; row++) {
+        for (var col = 0; col < count; col++) {
+          if (qr.isDark(row, col)) ctx.fillRect(col * scale, row * scale, scale, scale);
+        }
+      }
+    }
+  }
+
+  function updateLobby() {
+    var counter = document.getElementById("playerCounter");
+    var chips = document.getElementById("joinChips");
+    if (!counter || !chips) return;
+
+    var total = state.playersCount;
+    var shown = parseInt(counter.textContent.replace(/\D/g, ""), 10) || 0;
+    if (shown !== total) countUp(counter, shown, total, 600);
+
+    if (total < renderedJoinTotal) {
+      renderedJoinTotal = 0;
+      chips.innerHTML = "";
+    }
+    var newCount = total - renderedJoinTotal;
+    if (newCount > 0) {
+      var names = state.recentJoins.slice(-newCount);
+      names.forEach(function (name) {
+        var chip = document.createElement("span");
+        chip.className = "fly-in bg-[#1c2030] border border-white/15 rounded-full px-[34px] py-[16px] text-[38px] font-bold";
+        chip.textContent = name;
+        chips.appendChild(chip);
+        while (chips.children.length > 16) chips.removeChild(chips.firstChild);
+      });
+      renderedJoinTotal = total;
+    }
+  }
+
+  // ================= FRAGE OFFEN =================
+  function renderQuestion() {
+    var q = state.question;
+    if (!q) return;
+
+    var answersHtml = "";
+    if (q.type === "choice") {
+      answersHtml = '<div class="flex-1 flex flex-col gap-[30px] justify-center">';
+      q.answers.forEach(function (a, i) {
+        var c = COLORS[i % COLORS.length];
+        answersHtml +=
+          '<div style="background:' + c.bg + '" class="rounded-[36px] flex items-center gap-[40px] px-[56px] py-[44px] shadow-xl">' +
+            '<span class="text-[84px] opacity-80 leading-none">' + c.sym + '</span>' +
+            '<span class="text-[58px] font-extrabold leading-tight">' + esc(a) + '</span>' +
+          '</div>';
+      });
+      answersHtml += '</div>';
+    } else {
+      answersHtml =
+        '<div class="flex-1 flex flex-col items-center justify-center gap-[40px]">' +
+          '<div class="text-[220px] leading-none">🤔</div>' +
+          '<p class="text-[52px] text-white/70 font-bold text-center leading-snug max-w-[860px]">Gebt eure Schätzung am Handy ein' +
+            (q.unit ? ' <span class="text-white">(' + esc(q.unit) + ')</span>' : '') + ' …</p>' +
+        '</div>';
+    }
+
+    stage.innerHTML =
+      '<div class="phase-fade w-full h-full flex flex-col px-[70px] py-[96px] gap-[48px]">' +
+        '<div class="flex justify-between items-center text-[44px] font-bold text-white/50">' +
+          '<span>Frage ' + (state.questionIndex + 1) + ' / ' + state.totalQuestions + '</span>' +
+          '<span id="timer" class="tabular-nums">⏱ 0 s</span>' +
+        '</div>' +
+        '<h1 class="text-[80px] font-black leading-tight text-center break-words hyphens-auto">' + esc(q.question) + '</h1>' +
+        answersHtml +
+        '<div class="flex flex-col gap-[24px]">' +
+          '<div class="h-[42px] bg-white/10 rounded-full overflow-hidden">' +
+            '<div id="voteBar" class="bar-fill h-full bg-gradient-to-r from-blue-500 to-violet-500 rounded-full" style="width:0%"></div>' +
+          '</div>' +
+          '<div id="voteCounter" class="text-[46px] font-extrabold text-white/80 text-center">0 von 0 haben abgestimmt</div>' +
+        '</div>' +
+      '</div>';
+
+    var offset = state.serverNow - Date.now();
+    var startedAt = state.questionStartedAt;
+    var timerEl = document.getElementById("timer");
+    var interval = setInterval(function () {
+      if (!timerEl.isConnected) return;
+      var secs = Math.max(0, Math.floor((Date.now() + offset - startedAt) / 1000));
+      timerEl.textContent = "⏱ " + secs + " s";
+    }, 250);
+    cleanupFns.push(function () { clearInterval(interval); });
+  }
+
+  function updateQuestion() {
+    var counter = document.getElementById("voteCounter");
+    var bar = document.getElementById("voteBar");
+    if (!counter || !bar) return;
+    var total = Math.max(state.connectedCount, state.votesCount);
+    counter.textContent = state.votesCount + " von " + total + " haben abgestimmt";
+    bar.style.width = (total > 0 ? Math.round((state.votesCount / total) * 100) : 0) + "%";
+  }
+
+  // ================= REVEAL: CHOICE =================
+  function renderRevealChoice() {
+    var q = state.question;
+    var r = state.reveal;
+    var total = Math.max(1, r.total);
+
+    var rowsHtml = q.answers.map(function (a, i) {
+      var c = COLORS[i % COLORS.length];
+      var count = r.counts[i];
+      var pct = Math.round((count / total) * 100);
+      var isCorrect = i === r.correct;
+      return (
+        '<div class="flex flex-col gap-[14px] ' + (isCorrect ? '' : 'dim') + '">' +
+          '<div class="flex items-center gap-[24px]">' +
+            '<span class="text-[56px] leading-none" style="color:' + c.bg + '">' + c.sym + '</span>' +
+            '<span class="text-[52px] font-extrabold leading-tight">' + esc(a) + '</span>' +
+            (isCorrect ? '<span class="text-[52px]">✓</span>' : '') +
+          '</div>' +
+          '<div class="h-[124px] bg-white/5 rounded-[28px] overflow-hidden relative">' +
+            '<div class="bar-fill h-full rounded-[28px] ' + (isCorrect ? 'glow' : '') + '" ' +
+              'style="width:0%; background:' + c.bg + '" data-target="' + pct + '"></div>' +
+            '<div class="absolute inset-y-0 left-[40px] flex items-center gap-[24px]">' +
+              '<span class="text-[64px] font-black drop-shadow">' + pct + '%</span>' +
+              '<span class="text-[42px] font-bold text-white/80 drop-shadow">(' + count + ')</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join("");
+
+    stage.innerHTML =
+      '<div class="phase-fade w-full h-full flex flex-col px-[70px] py-[96px] gap-[48px]">' +
+        '<div class="text-[42px] font-bold text-white/50">Frage ' + (state.questionIndex + 1) + ' / ' + state.totalQuestions + ' – Auflösung</div>' +
+        '<h1 class="text-[72px] font-black leading-tight break-words hyphens-auto">' + esc(q.question) + '</h1>' +
+        '<div class="flex-1 flex flex-col justify-center gap-[40px]">' + rowsHtml + '</div>' +
+        '<div class="text-center text-[42px] text-white/50 font-bold">' + r.total + ' Stimmen abgegeben</div>' +
+      '</div>';
+
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        stage.querySelectorAll(".bar-fill[data-target]").forEach(function (el) {
+          el.style.width = Math.max(6, parseInt(el.dataset.target, 10)) + "%";
+        });
+      });
+    });
+  }
+
+  // ================= REVEAL: ESTIMATE =================
+  function renderRevealEstimate() {
+    var q = state.question;
+    var r = state.reveal;
+    var guesses = r.guesses || [];
+    var unit = r.unit ? " " + esc(r.unit) : "";
+
+    var medals = ["🥇", "🥈", "🥉"];
+    var top3 = guesses.slice(0, 3).map(function (g, i) {
+      return '<div class="fly-in bg-[#1c2030] rounded-[28px] px-[24px] py-[32px] flex flex-col items-center text-center gap-[12px] w-[290px]" style="animation-delay:' + (i * 0.15) + 's">' +
+        '<span class="text-[76px] leading-none">' + medals[i] + '</span>' +
+        '<div class="text-[42px] font-extrabold truncate max-w-full">' + esc(g.name) + '</div>' +
+        '<div class="text-[32px] text-white/60">' + fmt(g.value) + unit + ' <span class="text-white/40">(±' + fmt(g.deviation) + ')</span></div>' +
+      '</div>';
+    }).join("");
+
+    stage.innerHTML =
+      '<div class="phase-fade w-full h-full flex flex-col px-[70px] py-[90px] gap-[40px]">' +
+        '<div class="text-[42px] font-bold text-white/50">Frage ' + (state.questionIndex + 1) + ' / ' + state.totalQuestions + ' – Auflösung</div>' +
+        '<h1 class="text-[64px] font-black leading-tight break-words hyphens-auto">' + esc(q.question) + '</h1>' +
+        '<div class="text-[52px] font-black text-emerald-400 leading-tight">Richtige Antwort: ' + fmt(r.correct) + unit + '</div>' +
+        '<div id="histogram" class="flex-1 relative min-h-[640px]"></div>' +
+        '<div class="flex gap-[24px] justify-center">' +
+          (top3 || '<p class="text-[48px] text-white/50">Keine Tipps abgegeben 😢</p>') +
+        '</div>' +
+      '</div>';
+
+    renderHistogram(document.getElementById("histogram"), guesses, r.correct);
+  }
+
+  function renderHistogram(container, guesses, correct) {
+    if (!guesses.length) {
+      container.innerHTML = '<div class="h-full flex items-center justify-center text-[48px] text-white/40">Keine Daten</div>';
+      return;
+    }
+    var values = guesses.map(function (g) { return g.value; });
+    var lo = Math.min(Math.min.apply(null, values), correct);
+    var hi = Math.max(Math.max.apply(null, values), correct);
+    if (lo === hi) { lo -= 1; hi += 1; }
+    var span = hi - lo;
+    lo -= span * 0.05; hi += span * 0.05; span = hi - lo;
+
+    var bucketCount = Math.min(12, Math.max(5, Math.ceil(Math.sqrt(guesses.length) * 2)));
+    var buckets = new Array(bucketCount).fill(0);
+    values.forEach(function (v) {
+      var idx = Math.min(bucketCount - 1, Math.floor(((v - lo) / span) * bucketCount));
+      buckets[idx]++;
+    });
+    var maxBucket = Math.max.apply(null, buckets);
+
+    var barsHtml = buckets.map(function (count) {
+      var h = maxBucket > 0 ? Math.round((count / maxBucket) * 100) : 0;
+      return '<div class="flex-1 flex flex-col justify-end items-center gap-[10px]">' +
+        '<span class="text-[32px] font-bold text-white/60">' + (count || "") + '</span>' +
+        '<div class="hist-fill w-full bg-gradient-to-t from-blue-600 to-violet-500 rounded-t-[14px]" style="height:0%" data-target="' + h + '"></div>' +
+      '</div>';
+    }).join("");
+
+    var markerPct = ((correct - lo) / span) * 100;
+    container.innerHTML =
+      '<div class="absolute inset-x-0 top-[80px] bottom-0 flex items-stretch gap-[10px] pb-[70px]">' + barsHtml + '</div>' +
+      '<div class="absolute top-[80px] bottom-[70px] w-[6px] bg-emerald-400 glow rounded" style="left:' + markerPct + '%">' +
+        '<div class="absolute -top-[10px] left-1/2 -translate-x-1/2 -translate-y-full bg-emerald-400 text-black text-[34px] font-black rounded-[14px] px-[20px] py-[6px] whitespace-nowrap">' + fmt(correct) + '</div>' +
+      '</div>' +
+      '<div class="absolute bottom-0 left-0 text-[32px] text-white/50 font-bold">' + fmt(Math.round(lo)) + '</div>' +
+      '<div class="absolute bottom-0 right-0 text-[32px] text-white/50 font-bold">' + fmt(Math.round(hi)) + '</div>';
+
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        container.querySelectorAll(".hist-fill[data-target]").forEach(function (el) {
+          el.style.height = el.dataset.target + "%";
+        });
+      });
+    });
+  }
+
+  // ================= LEADERBOARD (FLIP-Animation) =================
+  function renderLeaderboard(title) {
+    var lb = state.leaderboard || [];
+
+    stage.innerHTML =
+      '<div class="phase-fade w-full h-full flex flex-col px-[90px] py-[110px] gap-[60px]">' +
+        '<h1 class="text-[88px] font-black text-center">' + title + '</h1>' +
+        '<div id="lbRows" class="relative flex-1"></div>' +
+      '</div>';
+
+    var container = document.getElementById("lbRows");
+    var avail = container.offsetHeight || 1500;
+    var rowH = Math.min(150, avail / Math.max(1, lb.length));
+    // Bei wenigen Spielern den Block vertikal zentrieren statt oben ankleben
+    var offsetY = Math.max(0, (avail - rowH * lb.length) / 2);
+
+    var rowsHtml = lb.map(function (e, i) {
+      var key = e.name + "#" + lb.slice(0, i).filter(function (x) { return x.name === e.name; }).length;
+      var medal = e.rank === 1 ? "🥇" : e.rank === 2 ? "🥈" : e.rank === 3 ? "🥉" : e.rank + ".";
+      var prevIdx = prevLeaderboardOrder ? prevLeaderboardOrder.indexOf(key) : -1;
+      var startTop = offsetY + (prevIdx >= 0 ? prevIdx : lb.length + 1) * rowH;
+      return '<div class="lb-row absolute inset-x-0 flex items-center gap-[32px] bg-[#1c2030] rounded-[28px] px-[50px]" ' +
+        'style="top:' + startTop + 'px; height:' + (rowH - 18) + 'px" data-key="' + esc(key) + '" data-final="' + (offsetY + i * rowH) + '">' +
+        '<span class="w-[110px] text-[58px] font-black text-white/70">' + medal + '</span>' +
+        '<span class="flex-1 text-[58px] font-extrabold truncate">' + esc(e.name) + '</span>' +
+        '<span class="text-[62px] font-black text-amber-400 tabular-nums">' + fmt(e.score) + '</span>' +
+      '</div>';
+    }).join("");
+    container.innerHTML = rowsHtml;
+
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        container.querySelectorAll(".lb-row").forEach(function (el) {
+          el.style.top = el.dataset.final + "px";
+        });
+      });
+    });
+    prevLeaderboardOrder = Array.prototype.map.call(
+      container.querySelectorAll(".lb-row"),
+      function (el) { return el.dataset.key; }
+    );
+  }
+
+  // ================= PODIUM =================
+  function renderPodium() {
+    var lb = state.leaderboard || [];
+    var p1 = lb[0], p2 = lb[1], p3 = lb[2];
+    var rest = lb.slice(3);
+
+    function column(entry, place, heightPx, color, medal, delay) {
+      if (!entry) return '<div class="w-[300px]"></div>';
+      return '<div class="w-[300px] flex flex-col items-center justify-end gap-[24px] fly-in" style="animation-delay:' + delay + 's">' +
+        '<div class="text-[120px] leading-none">' + medal + '</div>' +
+        '<div class="text-[54px] font-black text-center leading-tight break-words max-w-full">' + esc(entry.name) + '</div>' +
+        '<div class="text-[40px] font-bold text-white/70">' + fmt(entry.score) + ' Punkte</div>' +
+        '<div class="w-full rounded-t-[40px] flex items-start justify-center pt-[30px] text-[100px] font-black text-black/40" ' +
+          'style="height:' + heightPx + 'px; background:' + color + '">' + place + '</div>' +
+      '</div>';
+    }
+
+    var restHtml = rest.map(function (e) {
+      return '<div class="bg-[#1c2030] rounded-[20px] px-[30px] py-[16px] flex items-center gap-[18px]">' +
+        '<span class="text-[38px] font-black text-white/50">' + e.rank + '.</span>' +
+        '<span class="text-[38px] font-bold">' + esc(e.name) + '</span>' +
+        '<span class="text-[38px] font-extrabold text-amber-400">' + fmt(e.score) + '</span>' +
+      '</div>';
+    }).join("");
+
+    stage.innerHTML =
+      '<div class="phase-fade w-full h-full flex flex-col items-center px-[60px] py-[110px] gap-[70px]">' +
+        '<h1 class="text-[96px] font-black text-center">🏆 Unsere Sieger! 🏆</h1>' +
+        '<div class="flex-1 flex items-end justify-center gap-[30px] w-full">' +
+          column(p2, 2, 460, "linear-gradient(180deg,#d7d7de,#9ba0ad)", "🥈", 0.35) +
+          column(p1, 1, 640, "linear-gradient(180deg,#ffd75e,#d89e00)", "🥇", 0.7) +
+          column(p3, 3, 320, "linear-gradient(180deg,#e8a56c,#b46b34)", "🥉", 0) +
+        '</div>' +
+        (restHtml ? '<div class="flex flex-wrap justify-center gap-[20px] max-w-[960px]">' + restHtml + '</div>' : '') +
+      '</div>';
+
+    if (window.confetti) {
+      confetti({ particleCount: 200, spread: 100, origin: { y: 0.55 } });
+      var bursts = 0;
+      var interval = setInterval(function () {
+        bursts++;
+        confetti({
+          particleCount: 70,
+          angle: bursts % 2 === 0 ? 60 : 120,
+          spread: 75,
+          origin: { x: bursts % 2 === 0 ? 0.05 : 0.95, y: 0.7 }
+        });
+        if (bursts >= 12) clearInterval(interval);
+      }, 900);
+      cleanupFns.push(function () { clearInterval(interval); });
+    }
+  }
+
+  // ================= Dynamische Updates innerhalb einer Phase =================
+  function updateDynamic() {
+    if (!state) return;
+    if (state.phase === "lobby") updateLobby();
+    if (state.phase === "question") updateQuestion();
+  }
+})();
+</script>
+</body>
+</html>

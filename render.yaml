@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: beamer-quiz
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    envVars:
+      - key: ADMIN_PASSWORD
+        sync: false # wird beim Deployment einmalig abgefragt

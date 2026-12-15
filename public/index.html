@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Quiz – Mitspielen</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body class="bg-[#0f1117] text-white" style="overscroll-behavior: none;">
+
+  <!-- Kopfzeile: eigener Name + Punktestand -->
+  <div id="header" class="hidden fixed top-0 inset-x-0 z-10 bg-[#171a26]/95 backdrop-blur border-b border-white/10 px-4 py-2.5 flex justify-between items-center">
+    <span id="hdrName" class="font-semibold truncate max-w-[55%]"></span>
+    <span class="text-sm text-white/70"><span id="hdrScore" class="text-lg font-extrabold text-amber-400">0</span> Punkte</span>
+  </div>
+
+  <main id="app" class="min-h-[100dvh] flex flex-col px-4 pb-6 pt-16"></main>
+
+<script>
+(function () {
+  "use strict";
+
+  var COLORS = [
+    { bg: "#e21b3c", sym: "▲" },
+    { bg: "#1368ce", sym: "●" },
+    { bg: "#d89e00", sym: "■" },
+    { bg: "#26890c", sym: "◆" }
+  ];
+
+  var socket = io();
+  var app = document.getElementById("app");
+  var header = document.getElementById("header");
+
+  // --- Spieler-Identität (localStorage, reconnect-sicher) ---
+  var playerId = localStorage.getItem("quizPlayerId");
+  if (!playerId) {
+    playerId = (window.crypto && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : "p-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+    localStorage.setItem("quizPlayerId", playerId);
+  }
+  var playerName = localStorage.getItem("quizPlayerName") || "";
+
+  var state = null;       // letzter state-update vom Server
+  var me = null;          // letzter me-update vom Server
+  var joined = false;
+  var optimisticVote = null; // sofortiges UI-Feedback nach dem Tippen
+  var lastRenderKey = "";
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function fmt(n) { return Number(n).toLocaleString("de-DE"); }
+
+  function join() {
+    if (!playerName) { render(true); return; }
+    socket.emit("join", { playerId: playerId, name: playerName }, function (res) {
+      if (res && res.ok) {
+        joined = true;
+        playerName = res.name;
+        localStorage.setItem("quizPlayerName", playerName);
+      } else if (res && res.error === "name-required") {
+        joined = false;
+        playerName = "";
+      }
+      render(true);
+    });
+  }
+
+  socket.on("connect", join);
+  socket.on("force-rejoin", function () {
+    // Admin hat zurückgesetzt: kompletter Neustart – Name vergessen, neu eingeben lassen
+    joined = false; me = null; optimisticVote = null; state = null;
+    playerName = "";
+    localStorage.removeItem("quizPlayerName");
+    render(true);
+  });
+  socket.on("state-update", function (s) {
+    var questionChanged = !state || state.phase !== s.phase || state.questionIndex !== s.questionIndex;
+    state = s;
+    if (questionChanged) optimisticVote = null;
+    render(false);
+  });
+  socket.on("me-update", function (m) {
+    me = m;
+    updateHeader();
+    render(false);
+  });
+
+  function updateHeader() {
+    if (joined && playerName) {
+      header.classList.remove("hidden");
+      document.getElementById("hdrName").textContent = playerName;
+      document.getElementById("hdrScore").textContent = fmt(me ? me.score : 0);
+    } else {
+      header.classList.add("hidden");
+    }
+  }
+
+  function hasVoted() {
+    return optimisticVote !== null || (me && me.hasVoted);
+  }
+
+  function countUp(el, target, ms) {
+    var start = performance.now();
+    function tick(now) {
+      var t = Math.min(1, (now - start) / ms);
+      var eased = 1 - Math.pow(1 - t, 3);
+      el.textContent = fmt(Math.round(target * eased));
+      if (t < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // ---------- Render ----------
+  function render(force) {
+    var key = JSON.stringify([
+      joined, !!playerName,
+      state && state.phase, state && state.questionIndex,
+      hasVoted(),
+      me && me.score, me && me.rank,
+      me && me.lastResult && me.lastResult.points
+    ]);
+    if (!force && key === lastRenderKey) return; // kein unnötiges Re-Rendern (z.B. bei fremden Votes)
+    lastRenderKey = key;
+
+    updateHeader();
+
+    if (!playerName || !joined) { renderNameEntry(); return; }
+    if (!state) { renderMessage("Verbinde …"); return; }
+
+    switch (state.phase) {
+      case "lobby":       renderLobby(); break;
+      case "question":    hasVoted() ? renderVoted() : renderQuestion(); break;
+      case "reveal":      renderReveal(); break;
+      case "leaderboard": renderLeaderboard(false); break;
+      case "podium":      renderLeaderboard(true); break;
+      default:            renderMessage("…");
+    }
+  }
+
+  function renderMessage(text) {
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex items-center justify-center">' +
+        '<p class="text-xl text-white/60 pulse-soft">' + esc(text) + '</p>' +
+      '</div>';
+  }
+
+  // --- Namenseingabe ---
+  function renderNameEntry() {
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex flex-col justify-center max-w-sm w-full mx-auto gap-6">' +
+        '<div class="text-center">' +
+          '<div class="text-6xl mb-3">🎉</div>' +
+          '<h1 class="text-3xl font-extrabold">Quiz-Time!</h1>' +
+          '<p class="text-white/60 mt-2">Wie sollen wir dich nennen?</p>' +
+        '</div>' +
+        '<input id="nameInput" type="text" maxlength="20" autocomplete="off" placeholder="Dein Name" ' +
+          'class="w-full text-center text-2xl font-bold bg-[#1c2030] border-2 border-white/15 rounded-2xl px-4 py-4 outline-none focus:border-blue-500 placeholder-white/30">' +
+        '<button id="joinBtn" class="w-full bg-gradient-to-r from-blue-600 to-violet-600 rounded-2xl py-5 text-2xl font-extrabold active:scale-95 transition-transform shadow-lg shadow-blue-900/40">' +
+          'Mitspielen 🚀' +
+        '</button>' +
+      '</div>';
+
+    var input = document.getElementById("nameInput");
+    var btn = document.getElementById("joinBtn");
+    function submit() {
+      var name = input.value.trim().slice(0, 20);
+      if (!name) { input.classList.add("shake"); setTimeout(function(){ input.classList.remove("shake"); }, 700); return; }
+      playerName = name;
+      localStorage.setItem("quizPlayerName", name);
+      join();
+    }
+    btn.addEventListener("click", submit);
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
+    input.focus();
+  }
+
+  // --- Lobby ---
+  function renderLobby() {
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex flex-col items-center justify-center text-center gap-5">' +
+        '<div class="text-6xl pulse-soft">⏳</div>' +
+        '<h1 class="text-2xl font-extrabold">Warte auf Start …</h1>' +
+        '<p class="text-white/60">Du bist dabei, <span class="font-bold text-white">' + esc(playerName) + '</span>!<br>' +
+          'Schau auf die Leinwand – gleich geht’s los.</p>' +
+        '<div class="bg-[#1c2030] rounded-2xl px-6 py-3 text-white/70">Dein Punktestand: ' +
+          '<span class="font-extrabold text-amber-400">' + fmt(me ? me.score : 0) + '</span></div>' +
+      '</div>';
+  }
+
+  // --- Offene Frage ---
+  function renderQuestion() {
+    var q = state.question;
+    if (!q) { renderMessage("…"); return; }
+
+    var html =
+      '<div class="phase-fade flex-1 flex flex-col gap-4">' +
+        '<div class="text-center text-white/50 text-sm font-semibold">Frage ' + (state.questionIndex + 1) + ' / ' + state.totalQuestions + '</div>' +
+        '<h1 class="text-xl font-extrabold text-center leading-snug">' + esc(q.question) + '</h1>';
+
+    if (q.type === "choice") {
+      html += '<div class="flex-1 flex flex-col gap-3 mt-2">';
+      q.answers.forEach(function (a, i) {
+        var c = COLORS[i % COLORS.length];
+        html +=
+          '<button data-answer="' + i + '" style="background:' + c.bg + '" ' +
+            'class="answer-btn flex-1 min-h-[20vh] w-full rounded-2xl px-5 flex items-center gap-4 text-left ' +
+            'text-xl font-extrabold shadow-lg active:scale-[0.97] transition-transform">' +
+            '<span class="text-3xl opacity-80">' + c.sym + '</span>' +
+            '<span class="flex-1 leading-snug">' + esc(a) + '</span>' +
+          '</button>';
+      });
+      html += '</div>';
+    } else {
+      html +=
+        '<div class="flex-1 flex flex-col justify-center gap-4 max-w-sm w-full mx-auto">' +
+          '<label class="text-center text-white/60">Deine Schätzung' + (q.unit ? ' in <span class="font-bold text-white">' + esc(q.unit) + '</span>' : '') + ':</label>' +
+          '<input id="estimateInput" type="text" inputmode="decimal" autocomplete="off" placeholder="0" ' +
+            'class="w-full text-center text-4xl font-extrabold bg-[#1c2030] border-2 border-white/15 rounded-2xl px-4 py-5 outline-none focus:border-blue-500 placeholder-white/20">' +
+          '<button id="estimateBtn" class="w-full bg-gradient-to-r from-blue-600 to-violet-600 rounded-2xl py-5 text-2xl font-extrabold active:scale-95 transition-transform shadow-lg shadow-blue-900/40">' +
+            'Absenden ✓' +
+          '</button>' +
+        '</div>';
+    }
+    html += '</div>';
+    app.innerHTML = html;
+
+    if (q.type === "choice") {
+      app.querySelectorAll(".answer-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var idx = parseInt(btn.dataset.answer, 10);
+          optimisticVote = idx;
+          socket.emit("vote", { playerId: playerId, answer: idx });
+          render(true);
+        });
+      });
+    } else {
+      var input = document.getElementById("estimateInput");
+      var btn = document.getElementById("estimateBtn");
+      function submit() {
+        var raw = input.value.trim().replace(/\./g, "").replace(",", ".");
+        // Fallback: wenn nur ein Punkt als Dezimaltrenner benutzt wurde (z.B. "3.5"), erneut simpel parsen
+        var val = Number(raw);
+        if (!Number.isFinite(val)) val = Number(input.value.trim().replace(",", "."));
+        if (!Number.isFinite(val)) {
+          input.classList.add("shake");
+          setTimeout(function(){ input.classList.remove("shake"); }, 700);
+          return;
+        }
+        optimisticVote = val;
+        socket.emit("vote", { playerId: playerId, answer: val });
+        render(true);
+      }
+      btn.addEventListener("click", submit);
+      input.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
+      input.focus();
+    }
+  }
+
+  // --- Abgestimmt, Frage noch offen ---
+  function renderVoted() {
+    var q = state.question || {};
+    var voteVal = optimisticVote !== null ? optimisticVote : (me ? me.vote : null);
+    var detail = "";
+    if (q.type === "choice" && q.answers && Number.isInteger(voteVal) && q.answers[voteVal] !== undefined) {
+      var c = COLORS[voteVal % COLORS.length];
+      detail = '<div class="rounded-2xl px-6 py-4 font-extrabold text-lg" style="background:' + c.bg + '">' +
+        c.sym + ' ' + esc(q.answers[voteVal]) + '</div>';
+    } else if (q.type === "estimate" && voteVal !== null) {
+      detail = '<div class="bg-[#1c2030] rounded-2xl px-6 py-4 font-extrabold text-2xl">' + fmt(voteVal) +
+        (q.unit ? ' <span class="text-base font-semibold text-white/60">' + esc(q.unit) + '</span>' : '') + '</div>';
+    }
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex flex-col items-center justify-center text-center gap-5">' +
+        '<div class="text-6xl">✅</div>' +
+        '<h1 class="text-2xl font-extrabold">Antwort gespeichert!</h1>' +
+        detail +
+        '<p class="text-white/60 pulse-soft">Warte auf die Auflösung …</p>' +
+      '</div>';
+  }
+
+  // --- Auflösung: eigenes Ergebnis ---
+  function renderReveal() {
+    var r = me && me.lastResult;
+    var reveal = state.reveal;
+    var q = state.question;
+
+    if (!r || r.noVote) {
+      var correctText = "";
+      if (reveal && q) {
+        correctText = reveal.type === "choice"
+          ? 'Richtig war: <span class="font-bold text-white">' + esc(q.answers[reveal.correct]) + '</span>'
+          : 'Richtig war: <span class="font-bold text-white">' + fmt(reveal.correct) + (reveal.unit ? ' ' + esc(reveal.unit) : '') + '</span>';
+      }
+      app.innerHTML =
+        '<div class="phase-fade flex-1 flex flex-col items-center justify-center text-center gap-4">' +
+          '<div class="text-6xl">😴</div>' +
+          '<h1 class="text-2xl font-extrabold">Keine Antwort abgegeben</h1>' +
+          '<p class="text-white/60">' + correctText + '</p>' +
+          '<p class="text-white/40">Diese Runde: 0 Punkte</p>' +
+        '</div>';
+      return;
+    }
+
+    var emoji, headline, sub = "";
+    if (r.type === "choice") {
+      if (r.correct) { emoji = "🎉"; headline = "Richtig!"; }
+      else { emoji = "😬"; headline = "Leider falsch"; }
+      if (reveal && q) {
+        sub = 'Richtig war: <span class="font-bold text-white">' + esc(q.answers[reveal.correct]) + '</span>';
+      }
+    } else {
+      emoji = r.points >= 70 ? "🎯" : (r.points >= 40 ? "👍" : "🙈");
+      headline = "Dein Tipp: " + fmt(r.answer) + (reveal && reveal.unit ? " " + esc(reveal.unit) : "");
+      if (reveal) {
+        sub = 'Richtig: <span class="font-bold text-white">' + fmt(reveal.correct) + (reveal.unit ? ' ' + esc(reveal.unit) : '') + '</span>' +
+          ' &nbsp;•&nbsp; daneben um <span class="font-bold text-white">' + fmt(r.deviation) + '</span>';
+      }
+    }
+
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex flex-col items-center justify-center text-center gap-4">' +
+        '<div class="text-6xl">' + emoji + '</div>' +
+        '<h1 class="text-2xl font-extrabold">' + headline + '</h1>' +
+        '<p class="text-white/60">' + sub + '</p>' +
+        '<div class="mt-3 bg-[#1c2030] rounded-3xl px-10 py-6">' +
+          '<div class="text-white/50 text-sm font-semibold uppercase tracking-wide">Punkte</div>' +
+          '<div class="text-5xl font-black text-amber-400">+<span id="pointsCounter">0</span></div>' +
+        '</div>' +
+      '</div>';
+    countUp(document.getElementById("pointsCounter"), r.points, 900);
+  }
+
+  // --- Leaderboard / Podium ---
+  function renderLeaderboard(isPodium) {
+    var lb = state.leaderboard || [];
+    var myRank = me ? me.rank : null;
+    var inTop = false;
+
+    var rows = lb.map(function (e) {
+      var isMe = joined && e.name === playerName && e.rank === myRank && e.score === (me ? me.score : -1);
+      if (isMe) inTop = true;
+      var medal = e.rank === 1 ? "🥇" : e.rank === 2 ? "🥈" : e.rank === 3 ? "🥉" : (e.rank + ".");
+      return '<div class="flex items-center gap-3 rounded-xl px-4 py-3 ' +
+        (isMe ? 'bg-blue-600/40 border border-blue-400/60' : 'bg-[#1c2030]') + '">' +
+        '<span class="w-9 text-lg font-extrabold text-white/70">' + medal + '</span>' +
+        '<span class="flex-1 font-bold truncate">' + esc(e.name) + (isMe ? ' <span class="text-blue-300 text-xs font-semibold">(du)</span>' : '') + '</span>' +
+        '<span class="font-extrabold text-amber-400">' + fmt(e.score) + '</span>' +
+      '</div>';
+    }).join("");
+
+    var ownRow = "";
+    if (!inTop && me) {
+      ownRow =
+        '<div class="mt-3 border-t border-white/10 pt-3">' +
+          '<div class="flex items-center gap-3 rounded-xl px-4 py-3 bg-blue-600/40 border border-blue-400/60">' +
+            '<span class="w-9 text-lg font-extrabold text-white/70">' + (myRank || "–") + '.</span>' +
+            '<span class="flex-1 font-bold truncate">' + esc(playerName) + ' <span class="text-blue-300 text-xs font-semibold">(du)</span></span>' +
+            '<span class="font-extrabold text-amber-400">' + fmt(me.score) + '</span>' +
+          '</div>' +
+        '</div>';
+    }
+
+    var title = isPodium
+      ? '<div class="text-5xl mb-1">🏆</div><h1 class="text-2xl font-extrabold">Endstand</h1>'
+      : '<h1 class="text-2xl font-extrabold">📊 Zwischenstand</h1>';
+
+    var ownPodium = "";
+    if (isPodium && myRank && myRank <= 3) {
+      ownPodium = '<p class="text-amber-300 font-bold text-lg">Du stehst auf dem Podium – Platz ' + myRank + '! 🎉</p>';
+    }
+
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex flex-col gap-4 max-w-md w-full mx-auto">' +
+        '<div class="text-center">' + title + ownPodium + '</div>' +
+        '<div class="flex flex-col gap-2">' + (rows || '<p class="text-center text-white/50">Noch keine Punkte.</p>') + '</div>' +
+        ownRow +
+      '</div>';
+  }
+
+  render(true);
+})();
+</script>
+</body>
+</html>

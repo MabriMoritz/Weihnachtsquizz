@@ -1,0 +1,53 @@
+[
+  {
+    "type": "estimate",
+    "question": "Wie groß war die erste Werkstatt / Halle von MABRI?",
+    "unit": "m²",
+    "correct": 14
+  },
+  {
+    "type": "choice",
+    "question": "Aus welchem Jahr stammt dieses Weihnachtsfeier-Video?",
+    "answers": ["2021", "2022", "2023", "2024"],
+    "correct": 3
+  },
+  {
+    "type": "choice",
+    "question": "Für welche Messe waren wir offiziell da?",
+    "answers": [
+      "LASER World of Photonics",
+      "Optics + Photonics",
+      "Photonics West",
+      "Optatec"
+    ],
+    "correct": 2
+  },
+  {
+    "type": "estimate",
+    "question": "Wie viele Kilometer entfernt steht unsere am weitesten entfernte Anlage? (Luftlinie ab Aachen)",
+    "unit": "km",
+    "correct": 8043
+  },
+  {
+    "type": "choice",
+    "question": "Wo wurden teilweise Meetings zu Corona-Zeiten abgehalten?",
+    "answers": [
+      "Escape-Room-Videocall",
+      "Minecraft Server",
+      "virtuelle Trauerfeier",
+      "Online Poker"
+    ],
+    "correct": 3
+  },
+  {
+    "type": "choice",
+    "question": "Wie heißt diese Tradition bei MABRI.VISION eigentlich?",
+    "answers": [
+      "Operation Sättigungsbeilage",
+      "Fusilli-Freitag",
+      "Nudeljoker",
+      "Nudeln as a Service"
+    ],
+    "correct": 2
+  }
+]

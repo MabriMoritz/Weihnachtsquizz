@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Quiz – Admin</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <link rel="stylesheet" href="/shared.css">
+</head>
+<body class="bg-[#0f1117] text-white">
+  <main id="app" class="min-h-[100dvh] flex flex-col px-4 py-6 max-w-md mx-auto"></main>
+
+<script>
+(function () {
+  "use strict";
+
+  var PHASE_LABELS = {
+    lobby: "🕓 Lobby",
+    question: "❓ Frage offen",
+    reveal: "💡 Auflösung",
+    leaderboard: "📊 Zwischenstand",
+    podium: "🏆 Podium"
+  };
+
+  var socket = io();
+  var app = document.getElementById("app");
+
+  var password = sessionStorage.getItem("quizAdminPw") || "";
+  var authed = false;
+  var adm = null; // letzter admin-state
+  var lastRenderKey = "";
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function fmt(n) { return Number(n).toLocaleString("de-DE"); }
+
+  function tryAuth() {
+    if (!password) { renderLogin(); return; }
+    socket.emit("admin:join", { password: password });
+  }
+
+  socket.on("connect", tryAuth);
+  socket.on("admin-ok", function () {
+    authed = true;
+    sessionStorage.setItem("quizAdminPw", password);
+  });
+  socket.on("admin-error", function () {
+    authed = false;
+    password = "";
+    sessionStorage.removeItem("quizAdminPw");
+    renderLogin("Falsches Passwort");
+  });
+  socket.on("admin-state", function (s) {
+    adm = s;
+    render();
+  });
+  socket.on("state-update", function () {
+    // Admin nutzt admin-state; state-update dient nur als Fallback vor dem Login
+    if (!authed && !password) renderLogin();
+  });
+
+  // ---------- Login ----------
+  function renderLogin(error) {
+    lastRenderKey = "";
+    app.innerHTML =
+      '<div class="phase-fade flex-1 flex flex-col justify-center gap-5">' +
+        '<div class="text-center">' +
+          '<div class="text-5xl mb-2">🎛️</div>' +
+          '<h1 class="text-2xl font-extrabold">Moderator-Login</h1>' +
+        '</div>' +
+        (error ? '<p class="text-center text-red-400 font-bold">' + esc(error) + '</p>' : '') +
+        '<input id="pwInput" type="password" placeholder="Admin-Passwort" autocomplete="off" ' +
+          'class="w-full text-center text-xl font-bold bg-[#1c2030] border-2 border-white/15 rounded-2xl px-4 py-4 outline-none focus:border-blue-500 placeholder-white/30">' +
+        '<button id="pwBtn" class="w-full bg-gradient-to-r from-blue-600 to-violet-600 rounded-2xl py-4 text-xl font-extrabold active:scale-95 transition-transform">Anmelden</button>' +
+      '</div>';
+    var input = document.getElementById("pwInput");
+    function submit() {
+      var val = input.value.trim();
+      if (!val) return;
+      password = val;
+      tryAuth();
+    }
+    document.getElementById("pwBtn").addEventListener("click", submit);
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
+    input.focus();
+  }
+
+  // ---------- Haupt-Button-Logik ----------
+  function mainAction() {
+    switch (adm.phase) {
+      case "lobby":
+        return adm.hasQuestions
+          ? { label: "▶️ Frage 1 starten", event: "admin:start-question" }
+          : { label: "Keine Fragen geladen", disabled: true };
+      case "question":
+        return { label: "🔒 Frage schließen & auflösen", event: "admin:close-question" };
+      case "reveal":
+        return { label: "📊 Zwischenstand zeigen", event: "admin:show-leaderboard" };
+      case "leaderboard":
+        return adm.isLastQuestion
+          ? { label: "🏆 Sieger küren", event: "admin:show-podium" }
+          : { label: "▶️ Nächste Frage", event: "admin:next-question" };
+      case "podium":
+        return { label: "🎉 Quiz beendet", disabled: true };
+    }
+    return { label: "…", disabled: true };
+  }
+
+  // ---------- Fragen-Vorschau (inkl. richtiger Antwort – nur hier!) ----------
+  function questionPreview() {
+    var showCurrent = adm.phase === "question" || adm.phase === "reveal";
+    var q = showCurrent ? adm.currentQuestionFull : adm.upcomingQuestionFull;
+    var label = showCurrent ? "Aktuelle Frage" : "Nächste Frage";
+    if (!q) {
+      return '<div class="bg-[#1c2030] rounded-2xl p-4 text-white/50 text-center">' +
+        (adm.phase === "podium" ? "Quiz beendet 🎉" : "Keine weitere Frage") + '</div>';
+    }
+    var num = showCurrent ? adm.questionIndex + 1 : adm.questionIndex + 2;
+    var body = "";
+    if (q.type === "choice") {
+      body = q.answers.map(function (a, i) {
+        var correct = i === q.correct;
+        return '<div class="flex items-center gap-2 rounded-lg px-3 py-2 ' +
+          (correct ? 'bg-emerald-600/25 border border-emerald-500/50' : 'bg-white/5') + '">' +
+          '<span class="font-bold text-white/50">' + String.fromCharCode(65 + i) + '</span>' +
+          '<span class="flex-1 font-semibold">' + esc(a) + '</span>' +
+          (correct ? '<span class="text-emerald-400 font-bold">✓ richtig</span>' : '') +
+        '</div>';
+      }).join("");
+    } else {
+      body = '<div class="rounded-lg px-3 py-3 bg-emerald-600/25 border border-emerald-500/50 font-bold">' +
+        '🎯 Richtige Antwort: ' + fmt(q.correct) + (q.unit ? ' ' + esc(q.unit) : '') + '</div>';
+    }
+    return (
+      '<div class="bg-[#1c2030] rounded-2xl p-4 flex flex-col gap-3">' +
+        '<div class="text-xs font-bold uppercase tracking-wider text-white/40">' + label + ' (' + num + ' / ' + adm.totalQuestions + ')</div>' +
+        '<div class="font-extrabold leading-snug">' + esc(q.question) + '</div>' +
+        '<div class="flex flex-col gap-1.5 text-sm">' + body + '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---------- Haupt-Render ----------
+  function render() {
+    if (!authed || !adm) return;
+
+    var action = mainAction();
+    var key = JSON.stringify([adm.phase, adm.questionIndex, action.label]);
+    var contentChanged = key !== lastRenderKey;
+    lastRenderKey = key;
+
+    if (contentChanged) {
+      app.innerHTML =
+        '<div class="phase-fade flex-1 flex flex-col gap-4">' +
+          '<div class="flex justify-between items-center">' +
+            '<h1 class="text-xl font-extrabold">🎛️ Moderator</h1>' +
+            '<span class="bg-[#1c2030] rounded-full px-4 py-1.5 font-bold text-sm">' + PHASE_LABELS[adm.phase] + '</span>' +
+          '</div>' +
+          '<div class="grid grid-cols-3 gap-2 text-center">' +
+            '<div class="bg-[#1c2030] rounded-xl py-3"><div id="statPlayers" class="text-2xl font-black text-amber-400">0</div><div class="text-xs text-white/50 font-semibold">Teilnehmer</div></div>' +
+            '<div class="bg-[#1c2030] rounded-xl py-3"><div id="statOnline" class="text-2xl font-black text-emerald-400">0</div><div class="text-xs text-white/50 font-semibold">Online</div></div>' +
+            '<div class="bg-[#1c2030] rounded-xl py-3"><div id="statVotes" class="text-2xl font-black text-blue-400">0</div><div class="text-xs text-white/50 font-semibold">Stimmen</div></div>' +
+          '</div>' +
+          questionPreview() +
+          '<div class="flex-1"></div>' +
+          '<button id="mainBtn" ' + (action.disabled ? 'disabled' : '') +
+            ' class="w-full rounded-2xl py-6 text-xl font-extrabold transition-transform ' +
+            (action.disabled
+              ? 'bg-white/10 text-white/40'
+              : 'bg-gradient-to-r from-blue-600 to-violet-600 active:scale-95 shadow-lg shadow-blue-900/40') + '">' +
+            action.label +
+          '</button>' +
+          '<button id="resetBtn" class="w-full rounded-xl py-2.5 text-sm font-bold text-red-400/80 border border-red-500/30 active:scale-95 transition-transform">' +
+            '↺ Alles zurücksetzen' +
+          '</button>' +
+        '</div>';
+
+      if (!action.disabled) {
+        document.getElementById("mainBtn").addEventListener("click", function () {
+          socket.emit(action.event, { password: password });
+        });
+      }
+      document.getElementById("resetBtn").addEventListener("click", function () {
+        if (confirm("Wirklich ALLES zurücksetzen? Alle Punkte und Teilnehmer gehen verloren!")) {
+          socket.emit("admin:reset", { password: password });
+        }
+      });
+    }
+
+    // Live-Zähler bei jedem Update aktualisieren (ohne komplettes Re-Rendern)
+    var sp = document.getElementById("statPlayers");
+    var so = document.getElementById("statOnline");
+    var sv = document.getElementById("statVotes");
+    if (sp) sp.textContent = adm.playersCount;
+    if (so) so.textContent = adm.connectedCount;
+    if (sv) sv.textContent = adm.votesCount;
+  }
+
+  if (!password) renderLogin();
+})();
+</script>
+</body>
+</html>
